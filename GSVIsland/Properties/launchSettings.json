@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "ClassIsland 插件": {
+      "commandName": "Executable",
+      "executablePath": "/home/Pulsar/ClassIsland/ClassIsland.Desktop/bin/Debug/net8.0/ClassIsland.Desktop",
+      "commandLineArgs": "-epp $(TargetDir)",
+      "workingDirectory": "/home/Pulsar/ClassIsland/ClassIsland.Desktop/bin/Debug/net8.0/"
+    }
+  }
+}

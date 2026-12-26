@@ -1,0 +1,79 @@
+<ci:SpeechProviderControlBase x:Class="GSVIsland.Controls.SpeechProviderSettingsControls.GSVISpeechServiceSettingsControl"
+                              xmlns="https://github.com/avaloniaui"
+                              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                              xmlns:ci="http://classisland.tech/schemas/xaml/core"
+                              xmlns:controls="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
+                              mc:Ignorable="d"
+                              d:DesignHeight="560" d:DesignWidth="800">
+    <StackPanel DataContext="{Binding}" Spacing="8">
+        <TextBlock Text="ACGNAI OpenAI 兼容 TTS" FontSize="16" FontWeight="SemiBold" />
+        <TextBlock Text="使用 ACGNAI API Key 调用 OpenAI 兼容语音合成接口。模型列表可从服务器获取。"
+                   TextWrapping="Wrap" Opacity="0.75" />
+
+        <controls:SettingsExpanderItem Content="API Base URL">
+            <controls:SettingsExpanderItem.Footer>
+                <TextBox Text="{Binding Settings.ApiBaseUrl, Mode=TwoWay}"
+                         Watermark="https://www.acgnai.top/tts/v1"
+                         Width="310" />
+            </controls:SettingsExpanderItem.Footer>
+        </controls:SettingsExpanderItem>
+
+        <controls:SettingsExpanderItem Content="API Key">
+            <controls:SettingsExpanderItem.Footer>
+                <TextBox PasswordChar="●"
+                         Text="{Binding Settings.ApiKey, Mode=TwoWay}"
+                         Watermark="aih_..."
+                         Width="310" />
+            </controls:SettingsExpanderItem.Footer>
+        </controls:SettingsExpanderItem>
+
+        <controls:SettingsExpanderItem Content="TTS 模型 ID">
+            <controls:SettingsExpanderItem.Footer>
+                <TextBox Text="{Binding Settings.ModelId, Mode=TwoWay}"
+                         Watermark="例如 gsv"
+                         Width="200" />
+            </controls:SettingsExpanderItem.Footer>
+        </controls:SettingsExpanderItem>
+
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <ComboBox ItemsSource="{Binding AvailableModels}"
+                      SelectedItem="{Binding SelectedModel, Mode=TwoWay}"
+                      PlaceholderText="从已获取的模型中选择"
+                      HorizontalAlignment="Stretch" />
+            <Button Grid.Column="1"
+                    Content="获取并填充模型"
+                    Click="RefreshModels_OnClick" />
+        </Grid>
+
+        <controls:SettingsExpanderItem Content="音色（角色名#声音ID）">
+            <controls:SettingsExpanderItem.Footer>
+                <TextBox Text="{Binding Settings.Voice, Mode=TwoWay}"
+                         Watermark="例如 芙宁娜#42"
+                         Width="310" />
+            </controls:SettingsExpanderItem.Footer>
+        </controls:SettingsExpanderItem>
+
+        <controls:SettingsExpanderItem Content="输出格式（wav / mp3）">
+            <controls:SettingsExpanderItem.Footer>
+                <TextBox Text="{Binding Settings.ResponseFormat, Mode=TwoWay}"
+                         Watermark="wav"
+                         Width="120" />
+            </controls:SettingsExpanderItem.Footer>
+        </controls:SettingsExpanderItem>
+
+        <controls:SettingsExpander Header="扩展推理参数（可选）"
+                                   Description="填写 JSON 对象。HTTP 请求时会将其中的字段合并到请求 JSON 顶层，例如：{ &quot;textLanguage&quot;: &quot;zh&quot; }"
+                                   Classes="no-radius">
+            <TextBox Text="{Binding Settings.ExtraParametersJson, Mode=TwoWay}"
+                     AcceptsReturn="True"
+                     TextWrapping="Wrap"
+                     MinHeight="90"
+                     Watermark="填写 textLanguage 等模板扩展参数" />
+        </controls:SettingsExpander>
+
+        <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsBusy}" />
+        <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap" />
+    </StackPanel>
+</ci:SpeechProviderControlBase>
