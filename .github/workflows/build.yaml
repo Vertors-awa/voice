@@ -2,10 +2,10 @@ name: build plugin
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
     tags: [ '*' ]   # push tag 时触发
   pull_request:
-    branches: [ master ]
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       tag:
