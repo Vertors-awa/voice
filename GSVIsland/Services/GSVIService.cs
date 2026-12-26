@@ -1,251 +1,228 @@
 using ClassIsland.Core;
+using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Abstractions.Services.SpeechService;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Shared.Helpers;
 using GSVIsland.Models;
-using GSVIsland.Services;
 using GSVIsland.Shared;
 using Microsoft.Extensions.Logging;
-using SoundFlow;
-using SoundFlow.Components;
-using SoundFlow.Providers;
 using System.Security.Cryptography;
 using System.Text;
-using ClassIsland.Core.Abstractions.Services;
 
 namespace GSVIsland.Services.SpeechService;
 
 [SpeechProviderInfo("classisland.speech.GSVI", "ACGNAI TTS")]
-public class GSVIService : ISpeechService
+public sealed class GSVIService : ISpeechService
 {
-    public static readonly string GSVICacheFolderPath =
+    private static readonly string CacheFolderPath =
         Path.Combine(GlobalConstants.PluginConfigFolder, "ACGNAICache");
 
-    private readonly ILogger<GSVIService> Logger;
-    private readonly AudioEngine audioEngine;
-    private readonly IAudioService AudioService;
+    private readonly ILogger<GSVIService> _logger;
+    private readonly IAudioService _audioService;
+    private readonly object _queueLock = new();
+    private readonly Queue<SpeechQueueItem> _queue = new();
 
-    private GSVISpeechSettings Settings { get; set; } = new();
-    private Queue<GSVIPlayInfo> PlayingQueue { get; } = new();
-    private bool IsPlaying { get; set; }
-    private CancellationTokenSource? requestingCancellationTokenSource;
-    private SoundPlayer? CurrentSoundPlayer { get; set; }
+    private CancellationTokenSource _queueCancellation = new();
+    private bool _workerRunning;
 
     public GSVIService(ILogger<GSVIService> logger, IAudioService audioService)
     {
-        audioEngine = audioService.AudioEngine;
-        AudioService = audioService;
-        Logger = logger;
-        ReloadConfig();
-        Logger.LogInformation("ACGNAI TTS 服务已初始化。");
-    }
-
-    public void ReloadConfig()
-    {
-        Settings = ConfigureFileHelper.LoadConfig<GSVISpeechSettings>(
-            Path.Combine(GlobalConstants.PluginConfigFolder, "Settings.json"));
-    }
-
-    private string GetCachePath(string text, GSVISpeechSettings settings)
-    {
-        var cacheIdentity = string.Join("\n",
-            settings.ModelId, settings.Voice, settings.ResponseFormat, settings.ExtraParametersJson, text);
-        var hash = Convert.ToHexString(MD5.HashData(Encoding.UTF8.GetBytes(cacheIdentity)));
-        var extension = settings.ResponseFormat.Equals("mp3", StringComparison.OrdinalIgnoreCase)
-            ? "mp3"
-            : "wav";
-        Directory.CreateDirectory(GSVICacheFolderPath);
-        return Path.Combine(GSVICacheFolderPath, $"{hash}.{extension}");
+        _logger = logger;
+        _audioService = audioService;
+        _logger.LogInformation("ACGNAI TTS 语音服务已初始化。");
     }
 
     public void EnqueueSpeechQueue(string text)
     {
-        ReloadConfig();
-        var settings = Settings;
-
         if (string.IsNullOrWhiteSpace(text))
             return;
 
         if (text.Length > 4096)
         {
-            Logger.LogWarning("文本长度超过 ACGNAI 单次合成上限，已跳过。");
+            _logger.LogWarning("文本长度超过 ACGNAI 单次合成上限（4096），已跳过。");
             return;
         }
 
-        Logger.LogInformation("使用 ACGNAI 模型 {ModelId}、音色 {Voice} 朗读文本：{Text}",
-            settings.ModelId, settings.Voice, text);
-
-        var previousCts = requestingCancellationTokenSource;
-        requestingCancellationTokenSource = new CancellationTokenSource();
-        if (previousCts is { IsCancellationRequested: false })
+        var settings = LoadSettingsSnapshot();
+        if (string.IsNullOrWhiteSpace(settings.ApiKey))
         {
-            requestingCancellationTokenSource =
-                CancellationTokenSource.CreateLinkedTokenSource(previousCts.Token,
-                    requestingCancellationTokenSource.Token);
+            _logger.LogWarning("尚未配置 ACGNAI API Key，无法合成语音。");
+            return;
         }
 
-        var cache = GetCachePath(text, settings);
-        Logger.LogDebug("语音缓存路径：{CachePath}", cache);
-
-        Task<bool>? task = null;
-        if (!File.Exists(cache))
-            task = GenerateSpeechAsync(text, cache, settings, requestingCancellationTokenSource.Token);
-
-        if (requestingCancellationTokenSource.IsCancellationRequested)
+        if (string.IsNullOrWhiteSpace(settings.ModelId) ||
+            string.IsNullOrWhiteSpace(settings.Voice))
+        {
+            _logger.LogWarning("请配置 TTS 模型 ID 和音色后再使用语音服务。");
             return;
+        }
 
-        PlayingQueue.Enqueue(new GSVIPlayInfo(cache, new CancellationTokenSource(), task));
-        _ = ProcessPlayerList();
+        bool startWorker = false;
+        lock (_queueLock)
+        {
+            _queue.Enqueue(new SpeechQueueItem(text, settings));
+            if (!_workerRunning)
+            {
+                _workerRunning = true;
+                startWorker = true;
+            }
+        }
+
+        _logger.LogDebug("已加入 ACGNAI 语音队列，文本长度：{Length}", text.Length);
+        if (startWorker)
+            _ = ProcessQueueAsync(_queueCancellation.Token);
     }
 
     public void ClearSpeechQueue()
     {
-        requestingCancellationTokenSource?.Cancel();
+        CancellationTokenSource previousCancellation;
+
+        lock (_queueLock)
+        {
+            previousCancellation = _queueCancellation;
+            _queueCancellation = new CancellationTokenSource();
+            _queue.Clear();
+        }
+
         try
         {
-            CurrentSoundPlayer?.Stop();
-            CurrentSoundPlayer?.Dispose();
-            CurrentSoundPlayer = null;
+            previousCancellation.Cancel();
         }
-        catch (Exception exception)
+        catch (ObjectDisposedException)
         {
-            Logger.LogDebug(exception, "停止当前语音播放时发生异常。");
+            // The previous worker may already have completed.
         }
 
-        while (PlayingQueue.Count > 0)
-        {
-            var playInfo = PlayingQueue.Dequeue();
-            playInfo.CancellationTokenSource.Cancel();
-        }
+        _logger.LogInformation("ACGNAI 语音队列已清空，并请求停止当前播放。");
     }
 
-    private async Task<bool> GenerateSpeechAsync(
-        string text,
-        string filePath,
-        GSVISpeechSettings settings,
-        CancellationToken cancellationToken)
+    private GSVISpeechSettings LoadSettingsSnapshot()
+    {
+        var loaded = ConfigureFileHelper.LoadConfig<GSVISpeechSettings>(
+            Path.Combine(GlobalConstants.PluginConfigFolder, "Settings.json"));
+
+        return new GSVISpeechSettings
+        {
+            ApiBaseUrl = loaded.ApiBaseUrl,
+            ApiKey = loaded.ApiKey,
+            ModelId = loaded.ModelId,
+            Voice = loaded.Voice,
+            ResponseFormat = loaded.ResponseFormat,
+            ExtraParametersJson = loaded.ExtraParametersJson
+        };
+    }
+
+    private static string GetCachePath(string text, GSVISpeechSettings settings)
+    {
+        var cacheIdentity = string.Join("\n",
+            settings.ApiBaseUrl,
+            settings.ModelId,
+            settings.Voice,
+            settings.ResponseFormat,
+            settings.ExtraParametersJson,
+            text);
+
+        var hash = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(cacheIdentity)));
+
+        var extension = settings.ResponseFormat.Equals(
+            "mp3", StringComparison.OrdinalIgnoreCase) ? "mp3" : "wav";
+
+        Directory.CreateDirectory(CacheFolderPath);
+        return Path.Combine(CacheFolderPath, $"{hash}.{extension}");
+    }
+
+    private async Task ProcessQueueAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await AcgnaiApiClient.SynthesizeToFileAsync(
-                settings.ApiBaseUrl,
-                settings.ApiKey,
-                settings.ModelId,
-                settings.Voice,
-                text,
-                settings.ResponseFormat,
-                settings.ExtraParametersJson,
-                filePath,
-                cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                SpeechQueueItem? item;
 
-            Logger.LogDebug("ACGNAI 语音已生成并保存到：{FilePath}", filePath);
-            return true;
+                lock (_queueLock)
+                {
+                    if (_queue.Count == 0)
+                        break;
+
+                    item = _queue.Dequeue();
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                await ProcessItemAsync(item, cancellationToken);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Logger.LogDebug("ACGNAI 语音合成请求已取消。");
-            return false;
+            _logger.LogDebug("ACGNAI 语音队列处理已取消。");
         }
         catch (Exception exception)
         {
-            Logger.LogError(exception, "ACGNAI 语音合成失败。");
-            return false;
+            _logger.LogError(exception, "处理 ACGNAI 语音队列时发生未处理异常。");
         }
-    }
-
-    private async Task ProcessPlayerList()
-    {
-        if (IsPlaying)
-            return;
-        IsPlaying = true;
-
-        while (PlayingQueue.Count > 0)
+        finally
         {
-            var playInfo = PlayingQueue.Dequeue();
-            if (playInfo.CancellationTokenSource.IsCancellationRequested)
-                continue;
+            bool restartWorker = false;
+            CancellationToken nextToken = default;
 
-            if (playInfo.DownloadTask != null)
+            lock (_queueLock)
             {
-                Logger.LogDebug("等待 ACGNAI 语音生成完成...");
-                var result = await playInfo.DownloadTask;
-                if (!result)
+                _workerRunning = false;
+
+                // A new queue may have been populated after ClearSpeechQueue replaced
+                // the cancellation source while this worker was shutting down.
+                if (_queue.Count > 0 && !_queueCancellation.IsCancellationRequested)
                 {
-                    Logger.LogError("语音生成失败：{FilePath}", playInfo.FilePath);
-                    continue;
+                    _workerRunning = true;
+                    restartWorker = true;
+                    nextToken = _queueCancellation.Token;
                 }
-                Logger.LogDebug("语音生成完成。");
             }
 
-            if (!File.Exists(playInfo.FilePath))
-            {
-                Logger.LogError("语音文件不存在：{FilePath}", playInfo.FilePath);
-                continue;
-            }
+            if (restartWorker)
+                _ = ProcessQueueAsync(nextToken);
+        }
+    }
 
-            CurrentSoundPlayer?.Stop();
-            CurrentSoundPlayer?.Dispose();
-            using var device = AudioService.TryInitializeDefaultPlaybackDevice();
-            device?.Start();
+    private async Task ProcessItemAsync(
+        SpeechQueueItem item,
+        CancellationToken cancellationToken)
+    {
+        var cachePath = GetCachePath(item.Text, item.Settings);
 
-            try
-            {
-                Stream stream = File.OpenRead(playInfo.FilePath);
-                var provider = new StreamDataProvider(
-                    audioEngine, IAudioService.DefaultAudioFormat, stream);
-                var player = new SoundPlayer(
-                    audioEngine, IAudioService.DefaultAudioFormat, provider)
-                {
-                    Volume = (float)ISpeechService.GlobalSettings.SpeechVolume
-                };
+        if (!File.Exists(cachePath) || new FileInfo(cachePath).Length == 0)
+        {
+            _logger.LogDebug("开始请求 ACGNAI 合成语音，模型：{ModelId}", item.Settings.ModelId);
 
-                CurrentSoundPlayer = player;
-                Logger.LogDebug("开始播放 {FilePath}", playInfo.FilePath);
-                device?.MasterMixer.AddComponent(player);
-
-                var playbackTcs = new TaskCompletionSource<bool>(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-
-                void PlaybackStoppedHandler(object? sender, EventArgs args)
-                {
-                    playInfo.IsPlayingCompleted = true;
-                    playbackTcs.TrySetResult(true);
-                }
-
-                player.PlaybackEnded += PlaybackStoppedHandler;
-                player.Play();
-                playInfo.IsPlayingCompleted = false;
-
-                await playbackTcs.Task;
-
-                player.PlaybackEnded -= PlaybackStoppedHandler;
-                Logger.LogDebug("结束播放 {FilePath}", playInfo.FilePath);
-            }
-            catch (Exception exception)
-            {
-                Logger.LogError(exception, "无法播放语音。");
-            }
+            await AcgnaiApiClient.SynthesizeToFileAsync(
+                item.Settings.ApiBaseUrl,
+                item.Settings.ApiKey,
+                item.Settings.ModelId,
+                item.Settings.Voice,
+                item.Text,
+                item.Settings.ResponseFormat,
+                item.Settings.ExtraParametersJson,
+                cachePath,
+                cancellationToken);
+        }
+        else
+        {
+            _logger.LogDebug("命中 ACGNAI 本地语音缓存：{CachePath}", cachePath);
         }
 
-        CurrentSoundPlayer = null;
-        IsPlaying = false;
-    }
-}
+        cancellationToken.ThrowIfCancellationRequested();
 
-public sealed class GSVIPlayInfo
-{
-    public GSVIPlayInfo(
-        string filePath,
-        CancellationTokenSource cancellationTokenSource,
-        Task<bool>? downloadTask = null)
-    {
-        FilePath = filePath;
-        CancellationTokenSource = cancellationTokenSource;
-        DownloadTask = downloadTask;
+        await using var audioStream = new FileStream(
+            cachePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 81920, useAsync: true);
+
+        var volume = (float)(ISpeechService.GlobalSettings?.SpeechVolume ?? 1.0);
+        _logger.LogDebug("开始播放 ACGNAI 语音，文本长度：{Length}", item.Text.Length);
+
+        await _audioService.PlayAudioAsync(audioStream, volume, cancellationToken);
+
+        _logger.LogDebug("ACGNAI 语音播放完成。");
     }
 
-    public string FilePath { get; }
-    public CancellationTokenSource CancellationTokenSource { get; }
-    public Task<bool>? DownloadTask { get; }
-    public bool IsPlayingCompleted { get; set; }
+    private sealed record SpeechQueueItem(string Text, GSVISpeechSettings Settings);
 }
