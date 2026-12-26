@@ -19,6 +19,7 @@ public partial class GSVISpeechServiceSettingsControl : SpeechProviderControlBas
     private TtsModelOption? _selectedModel;
     private bool _isBusy;
     private string _statusMessage = "请填写 API Key，然后获取模型列表。";
+    private event PropertyChangedEventHandler? _propertyChanged;
 
     public GSVISpeechSettings Settings { get; private set; } = new();
     public ObservableCollection<TtsModelOption> AvailableModels { get; } = new();
@@ -119,10 +120,14 @@ public partial class GSVISpeechServiceSettingsControl : SpeechProviderControlBas
         }
     }
 
-    public event PropertyChangedEventHandler? PropertyChanged;
+    event PropertyChangedEventHandler? INotifyPropertyChanged.PropertyChanged
+    {
+        add => _propertyChanged += value;
+        remove => _propertyChanged -= value;
+    }
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
     {
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        _propertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     }
 }
