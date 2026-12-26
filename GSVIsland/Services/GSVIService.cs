@@ -138,7 +138,7 @@ public sealed class GSVIService : ISpeechService
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                SpeechQueueItem? item;
+                SpeechQueueItem item;
 
                 lock (_queueLock)
                 {
