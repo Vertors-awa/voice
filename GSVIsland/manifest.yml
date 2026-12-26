@@ -1,9 +1,9 @@
 id: GSVIsland
 name: ACGNAI TTS
-description: 将 ACGNAI OpenAI 兼容 TTS 接口接入 ClassIsland 语音服务
+description: 将 ACGNAI TTS 接入 ClassIsland 原生语音服务，用于朗读课程提醒及其他提醒内容
 entranceAssembly: "GSVIsland.dll"
 url: https://github.com/tbtb20110110/voice
-version: 2.0.0.2
+version: 2.0.0.3
 apiVersion: 2.0.0.0
 author: tbtb20110110
 repoOwner: tbtb20110110
