@@ -1,5 +1,4 @@
 # ACGNAI TTS for ClassIsland
-aih_iTySbRnXlbfRZf0FrJqYQW4Muqq0__xwMzNeHuYMseg
 
 这是 GSVIsland 的 ACGNAI 适配版本，将 ClassIsland 语音服务接入 ACGNAI 提供的 OpenAI 兼容 TTS API。
 
